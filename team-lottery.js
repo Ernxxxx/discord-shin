@@ -13,7 +13,7 @@ const NAME = 'きのこ年始ジャンボ宝くじ';
 const help = [
     `🎟️ **${NAME}**　` + '先着20名・無料・1人1枚（全員当選！）',
     '1等 100万G×1 ／ 2等 50万G×2 ／ 3等 10万G×3 ／ 4等 5万G×4 ／ 5等 1万G×10',
-    '**主催者用**（サーバー管理権限・同じチャンネルで操作）',
+    '**主催者用**（サーバー管理権限または主催者登録・同じチャンネルで操作）',
     '`!宝くじ 開催 1/1 15:00`　募集開始・指定日時に自動発表（日本時間）',
     '`!宝くじ テスト`　テスト募集（賞金なし・手動発表）',
     '`!宝くじ 予約 1/1 15:00`　発表日時を変更',
@@ -168,8 +168,15 @@ function preview() {
 }
 
 // Shin is a single PM2 process. Keep synchronous mutations atomic across button presses.
-function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause = wait, now = Date.now } = {}) {
+function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause = wait, now = Date.now,
+    organizers = (process.env.LOTTERY_ORGANIZERS || '').split(/[\s,]+/).filter(id => /^\d+$/.test(id)) } = {}) {
     const busy = new Set();
+    // Organizers: "Manage Server" holders, or user/role IDs listed in LOTTERY_ORGANIZERS.
+    function organizer(userId, member, permissions) {
+        if (permissions?.has(PermissionFlagsBits.ManageGuild) || organizers.includes(userId)) return true;
+        const roles = member?.roles;
+        return organizers.some(id => roles?.cache ? roles.cache.has(id) : Array.isArray(roles) && roles.includes(id));
+    }
     const refreshingCounts = new Set();
     const retryAfter = new Map();
     function file(channel) {
@@ -333,7 +340,7 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
         const [action, ...args] = header.trim().split(/\s+/);
         if (!message.guildId || !['開催', 'テスト', '予約', '状況', '抽選', '中止', '復旧', 'ダミー', 'プレビュー'].includes(action)) return reply(help);
         if (args.length && !['開催', '予約'].includes(action)) throw new Rule('日時指定は本番の「開催」「予約」で使えます。');
-        if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) throw new Rule('主催者の操作には「サーバー管理」権限が必要です。');
+        if (!organizer(message.author.id, message.member, message.member?.permissions)) throw new Rule('主催者の操作には「サーバー管理」権限か主催者登録が必要です。');
         if (busy.has(channel.id)) throw new Rule('ただいま処理中です。');
         if (action === 'ダミー' || action === 'プレビュー') return channel.send(preview());
         const event = read(channel.id);
@@ -421,7 +428,7 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
             await Promise.all([i.reply(result), refreshCount(channel, event)]);
             return;
         }
-        if (owner !== user || !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) throw new Rule('操作した主催者のみ確定できます。');
+        if (owner !== user || !organizer(user, i.member, i.memberPermissions)) throw new Rule('操作した主催者のみ確定できます。');
         if (revision !== String(event.revision || 0)) throw new Rule('予約が変更されました。もう一度コマンドを実行してください。');
         if (Date.now() - i.message.createdTimestamp > 90000) throw new Rule('確認期限切れです。もう一度コマンドを実行してください。');
         if (busy.has(channel.id) || event.state !== ({ draw: 'open', cancel: 'open', resume: 'drawing' })[mode]) throw new Rule('処理中または実行済みです。');

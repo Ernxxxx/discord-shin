@@ -149,6 +149,7 @@ async function test() {
     await sizeTest();
     await liveCountTest();
     await deliveryTest();
+    await organizerTest();
     console.log('team lottery passed: 20 seats, 32 duplicate clicks, racing last seat, five awards, restart and recovery');
 }
 async function scheduledTest() {
@@ -403,6 +404,35 @@ async function deliveryTest() {
         console.error = log;
     }
     console.log('delivery passed: full panel retry, lost response and no duplicate announcement');
+}
+async function organizerTest() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shin-organizer-'));
+    const own = createLottery({ directory: dir, pause: async () => {}, now: () => clock, organizers: ['777', '888'] });
+    const out = [];
+    const room = { id: '2002', messages: { async edit() {} }, async send(data) { out.push(data); return { id: '20020', ...data }; } };
+    const say = (author, member, action) => own.onMessage({ author: { id: author, bot: false }, member, guildId: '1000',
+        channel: room, content: '!宝くじ ' + action, async reply(data) { out.push(data); } });
+    const plain = roles => ({ permissions: perms(false), roles: { cache: new Map(roles.map(r => [r, {}])) } });
+    try {
+        await say('555', plain(['111']), '状況');
+        assert.match(out.at(-1).content, /主催者登録/);
+        await say('777', plain([]), '状況');
+        assert.match(out.at(-1).content, /宝くじはありません/);
+        await say('556', plain(['888']), '開催 1/5 15:00');
+        assert.match(out.at(-1).embeds[0].toJSON().title, /きのこ年始ジャンボ宝くじ｜受付中/);
+        await say('557', { permissions: perms(false), roles: ['888'] }, '中止');
+        const cancel = out.at(-1).components[0].toJSON().components[0].custom_id;
+        const replies = [];
+        const press = (user, member) => own.onButton({ customId: cancel, guildId: '1000', user: { id: user }, channel: room,
+            member, memberPermissions: perms(false), message: { id: '20021', createdTimestamp: Date.now() },
+            async update(data) { this.replied = true; replies.push(data); }, async reply(data) { replies.push(data); },
+            async followUp(data) { replies.push(data); } });
+        await press('557', { roles: [] });
+        assert.match(replies.at(-1).content, /主催者のみ/);
+        await press('557', { roles: ['888'] });
+        assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '2002.json'), 'utf8')).state, 'cancelled');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    console.log('organizer passed: listed user and role IDs can operate, others cannot');
 }
 test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     const file = path.join(directory, '1001.json');

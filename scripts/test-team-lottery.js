@@ -146,6 +146,7 @@ async function test() {
     await scheduledTest();
     await repairTest();
     await sizeTest();
+    await liveCountTest();
     await deliveryTest();
     console.log('team lottery passed: 20 seats, 32 duplicate clicks, racing last seat, five awards, restart and recovery');
 }
@@ -301,6 +302,60 @@ async function sizeTest() {
     }
     console.log('all 1-20 entry counts passed: top-down allocation, unique winners, private results');
 }
+async function liveCountTest() {
+    const post = await cmd('開催 1/4 15:00');
+    const counter = message => message.embeds[0].toJSON().description.split('\n')[0];
+    assert.match(counter(post), /現在の参加者.*\b0 \/ 20人.*残り20枠/);
+    const start = calls.length;
+    const edit = channel.messages.edit;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    channel.messages.edit = async (id, data) => {
+        await gate;
+        await edit(id, data);
+    };
+    try {
+        const first = click(idOf(post), post.id, '100001', false);
+        const rest = Array.from({ length: 11 }, (_, i) => click(idOf(post), post.id, String(100002 + i), false));
+        assert.equal(Object.keys(read().tickets).length, 12);
+        release();
+        await Promise.all([first, ...rest]);
+    } finally {
+        release();
+        channel.messages.edit = edit;
+    }
+    const updates = calls.slice(start);
+    assert.equal(updates.length, 2);
+    assert.ok(updates.every(m => m.edit && m.id === post.id));
+    assert.match(counter(updates[0]), /\b1 \/ 20人.*残り19枠/);
+    assert.match(counter(updates[1]), /12 \/ 20人.*残り8枠/);
+    assert.doesNotMatch(JSON.stringify(updates[1].embeds), /<@|\d{4} 番|100001/);
+    assert.match(updates[1].embeds[0].toJSON().description, /15:00/);
+    assert.equal(read().panelPending, undefined);
+    await click(idOf(post), post.id, '100001', false);
+    await click(idOf(post, 1), post.id, '100001', false);
+    assert.equal(calls.length, start + 2);
+    await cmd('予約 1/4 16:00');
+    assert.match(counter(calls.at(-2)), /12 \/ 20人.*残り8枠/);
+    const log = console.error;
+    try {
+        console.error = () => {};
+        channel.messages.edit = async () => { throw Object.assign(new Error(), {code: 500}); };
+        const response = await click(idOf(post), post.id, '100013', false);
+        assert.equal(response.flags, discord.MessageFlags.Ephemeral);
+        assert.equal(read().panelPending, true);
+    } finally { console.error = log; channel.messages.edit = edit; }
+    boot();
+    await lottery.runDue({ channels: { fetch: async () => channel } });
+    assert.match(counter(calls.at(-1)), /13 \/ 20人.*残り7枠/);
+    assert.equal(read().panelPending, undefined);
+    await click(idOf(await cmd('中止')), '4');
+    const testPost = await cmd('テスト');
+    await click(idOf(testPost), testPost.id, '100001', false);
+    assert.match(counter(calls.at(-1)), /\b1 \/ 20人.*残り19枠/);
+    await click(idOf(await cmd('中止')), '5');
+    console.log('live count passed: simultaneous joins, no duplicate edits, privacy, reschedule and retry');
+}
 async function deliveryTest() {
     const post = await cmd('開催');
     const tick = () => lottery.runDue({ channels: { fetch: async () => channel } });
@@ -308,8 +363,9 @@ async function deliveryTest() {
     const delivered = [], simulated = [];
     try {
         console.error = (...args) => simulated.push(args);
+        for (let i = 1; i < 20; i++) await click(idOf(post), post.id, String(i), false);
         channel.messages.edit = async () => { throw Object.assign(new Error(), {code: 500}); };
-        for (let i = 1; i <= 20; i++) await click(idOf(post), post.id, String(i), false);
+        await click(idOf(post), post.id, '20', false);
         assert.equal(read().panelPending, true);
         assert.match((await click(idOf(post), post.id, '21')).content, /受付は終了/);
         channel.messages.edit = originalEdit;
@@ -317,6 +373,7 @@ async function deliveryTest() {
         await tick();
         assert.equal(read().panelPending, undefined);
         assert.match(calls.at(-1).embeds[0].toJSON().title, /満員/);
+        assert.match(calls.at(-1).embeds[0].toJSON().description, /20 \/ 20人.*満員/);
         channel.guildId = '1000';
         channel.client = { user: { id: 'bot' } };
         channel.messages.fetch = async () => delivered;

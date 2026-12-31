@@ -109,7 +109,11 @@ function panel(event) {
     if (state === 'open') {
         const intro = full(event) ? '20名に達したため受付を終了しました。発表までお待ちください。'
             : '先着20名・無料・1アカウント1枚。全員当選！\n「くじを引く」で参加すると、4桁の番号を本人だけに表示します。\n20名未満でも上位賞から人数分の枠を使い、ランダムに抽選します。';
-        embed.setDescription(timing(event) + '\n\n' + intro)
+        const limit = event.limit || slots(awards);
+        const joined = count(event);
+        const seats = joined < limit ? `残り${limit - joined}枠` : '満員';
+        const counter = `🎟️ 現在の参加者　**${joined} / ${limit}人**　${seats}`;
+        embed.setDescription(`${counter}\n${timing(event)}\n\n${intro}`)
             .setFooter({ text: '当選番号と当選者はこのチャンネルに掲載します。' });
         embed.addFields({ name: `🎁 景品（最大${slots(awards)}名）`, value: awards.slice(0, 5).map(label).join('\n') });
         if (awards.length > 5) embed.addFields({ name: '🎁 その他の賞', value: awards.slice(5).map(label).join('\n') });
@@ -174,6 +178,7 @@ function preview() {
 // Shin is a single PM2 process. Keep synchronous mutations atomic across button presses.
 function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause = wait, now = Date.now } = {}) {
     const busy = new Set();
+    const refreshingCounts = new Set();
     const retryAfter = new Map();
     function file(channel) {
         if (!/^\d+$/.test(channel)) throw new Rule('サーバーのチャンネルで操作してください。');
@@ -213,6 +218,35 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
         catch (error) {
             console.error('Lottery panel sync failed:', channel.id, error.code || error.name);
             throw new Rule(`設定は保存済みです。${event.state === 'open' ? timing(event) : stateLabel(event)}\n投稿の更新を再試行します。「!宝くじ 復旧」でも更新できます。`);
+        }
+    }
+
+    // Keep accepting tickets during a Discord edit. Only the latest count needs
+    // to be sent if several people join before that edit finishes.
+    async function refreshCount(channel, event) {
+        const id = channel.id;
+        if (refreshingCounts.has(id)) return;
+        busy.add(id);
+        refreshingCounts.add(id);
+        try {
+            while (true) {
+                await channel.messages.edit(event.id, panel(event));
+                const latest = read(id);
+                if (!latest || latest.id !== event.id || latest.state !== 'open') return;
+                if (count(latest) === count(event)) {
+                    delete latest.panelPending;
+                    save(id, latest);
+                    retryAfter.delete(id);
+                    return;
+                }
+                event = latest;
+            }
+        } catch (error) {
+            // The durable panelPending flag lets runDue retry or recreate a deleted post.
+            console.error('Lottery count update failed:', id, error.code || error.name);
+        } finally {
+            refreshingCounts.delete(id);
+            busy.delete(id);
         }
     }
 
@@ -373,9 +407,9 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
             const alreadyJoined = Object.hasOwn(event.tickets, user);
             if (mode === 'join' && !alreadyJoined) {
                 if (full(event)) throw new Rule('先着20名に達したため、受付は終了しました。');
-                if (busy.has(channel.id)) throw new Rule('処理中です。少し待ってもう一度押してください。');
+                if (busy.has(channel.id) && !refreshingCounts.has(channel.id)) throw new Rule('処理中です。少し待ってもう一度押してください。');
                 event.tickets[user] = newNumber(event.tickets);
-                if (full(event)) event.panelPending = true;
+                event.panelPending = true;
                 save(channel.id, event);
             }
             const ticket = event.tickets[user];
@@ -388,14 +422,8 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
                 return i.reply({ content: `🎟️ ${text}\n${detail}`, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
             }
             const result = { content: `${notice}🎟️ ${text}\n参加 ${count(event)}名\n${odds(event)}`, flags: MessageFlags.Ephemeral };
-            if (mode !== 'join' || alreadyJoined || !full(event)) return i.reply(result);
-            // The twentieth ticket is durable before the UI changes. Late clicks cannot enter.
-            busy.add(channel.id);
-            try {
-                const [reply, edit] = await Promise.allSettled([i.reply(result), syncPanel(channel, event)]);
-                if (edit.status === 'rejected') console.error('Lottery full panel update failed:', edit.reason.code);
-                if (reply.status === 'rejected') throw reply.reason;
-            } finally { busy.delete(channel.id); }
+            if (mode !== 'join' || alreadyJoined) return i.reply(result);
+            await Promise.all([i.reply(result), refreshCount(channel, event)]);
             return;
         }
         if (owner !== user || !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) throw new Rule('操作した主催者のみ確定できます。');

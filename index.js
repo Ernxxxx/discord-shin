@@ -18,6 +18,7 @@ const { shouldSkipOfficialXItem } = require('./official-feed-utils');
 const { getBoueigunInfo } = require('./boueigun-schedule');
 const { parseBoueigunCommand } = require('./boueigun-query');
 const { buildBoueigunReply } = require('./boueigun-command');
+const lottery = require('./team-lottery').createLottery();
 const { isTeamEventWeekendKeyAutomated } = require('./team-event-automation-utils');
 
 // ========== アストルティア防衛軍スケジュール ==========
@@ -2578,6 +2579,7 @@ async function handleTeamEventAvailabilityButtonInteraction(interaction, record,
 
 client.on(Events.InteractionCreate, async interaction => {
     if (!interaction.isButton()) return;
+    if (interaction.customId.startsWith('lottery:')) return lottery.onButton(interaction);
 
     try {
         const voteParsed = parseTeamEventButtonCustomId(interaction.customId);
@@ -2875,6 +2877,7 @@ async function handleTeamEventCommandMessage(message) {
 client.on(Events.MessageCreate, async message => {
     // Ignore messages from bots
     if (message.author.bot) return;
+    if (lottery.matches(message.content)) return lottery.onMessage(message);
 
     if (await handleTeamEventCommandMessage(message)) {
         return;
@@ -2892,6 +2895,7 @@ client.on(Events.MessageCreate, async message => {
             .setTitle('📖 コマンド一覧')
             .setDescription('使用可能なコマンド')
             .addFields(
+                { name: '🎟️ チーム宝くじ', value: '`!宝くじ` 遊び方と主催者向けコマンド', inline: true },
                 { name: '🎮 ネタ系', value: '`!n` ねけます\n`!m` もう無理\n`!mo` どうせｵﾚがﾋｰﾗｰ\n`!s` 申し訳なさございません\n`!d` ディスコ上げときますねー\n`!i` いいよ。ｵﾚ要らない\n`!a` あーいーいーいー\n`!si` 最近ｵﾚにあたり強くない？', inline: true },
                 { name: '📅 スケジュール', value: '`!b` 現在と次の兵団\n`!b 明日` 1日分\n`!b 21:00` / `!b 明日21時`\n`!b 3時間後` / `!b help`', inline: true },
                 { name: '⏰ リマインダー', value: '`!remind 21:00` 時刻指定\n`!remind 1/25 21:00` 日付指定\n`!remind 2025/1/25 21:00` 年指定\n`!remind 30m` 分指定\n`!r` 一覧 `!r delete 1` 削除\n`!r clear` 全削除', inline: true },

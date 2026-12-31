@@ -1,0 +1,121 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+const discord = require('discord.js');
+const { createLottery } = require('../team-lottery');
+const root = path.join(__dirname, '..');
+const req = require('node:module').createRequire(path.join(root, 'index.js'));
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'shin-lottery-'));
+const calls = [], errors = [];
+const channel = {
+    id: '1001',
+    messages: { async edit(id, data) { calls.push({ id, edit: true, ...data }); } },
+    async send(data) {
+        const post = { id: String(10000 + calls.length), ...data };
+        calls.push(post);
+        return post;
+    }
+};
+const perms = admin => ({ has: flag => admin && flag === discord.PermissionFlagsBits.ManageGuild });
+const read = () => JSON.parse(fs.readFileSync(path.join(directory, '1001.json'), 'utf8'));
+const idOf = (post, button = 0) => post.components[0].toJSON().components[button].custom_id;
+let client;
+function boot() {
+    class FakeClient extends EventEmitter { constructor() { super(); client = this; } async login() {} }
+    vm.runInNewContext(fs.readFileSync(path.join(root, 'index.js'), 'utf8'), {
+        require(name) {
+            if (name === 'dotenv') return { config() {} };
+            if (name === 'discord.js') return { ...discord, Client: FakeClient };
+            if (name === './team-lottery') return { createLottery: () => createLottery({ directory, pause: async () => {} }) };
+            return req(name);
+        },
+        __dirname: root, process: { env: {} }, console, Buffer, URL,
+        setInterval() { throw new Error('No background jobs allowed'); }
+    });
+}
+async function cmd(action, admin = true) {
+    await client.listeners(discord.Events.MessageCreate)[0]({
+        author: { id: '99', bot: false }, member: { permissions: perms(admin) },
+        content: '!宝くじ ' + action, guildId: '1000', channel, async reply(payload) { calls.push(payload); }
+    });
+    return calls.at(-1);
+}
+async function click(customId, id, user = '99', admin = true, age = 0) {
+    const replies = [];
+    await client.listeners(discord.Events.InteractionCreate)[0]({
+        isButton: () => true, customId, guildId: '1000', user: { id: user },
+        channel, message: { id, createdTimestamp: Date.now() - age }, memberPermissions: perms(admin),
+        async update(data) { this.replied = true; replies.push(data); },
+        async followUp(data) { replies.push(data); }, async reply(data) { replies.push(data); }
+    });
+    return replies.at(-1);
+}
+async function test() {
+    boot();
+    assert.match((await cmd('開催', false)).content, /サーバー管理/);
+    assert.match((await cmd('開催\n１等｜1｜重複')).content, /追加の賞/);
+    const first = await cmd('開催');
+    assert.equal(read().awards.length, 1);
+    assert.match(JSON.stringify(first.embeds[0].toJSON()), /1等.*100万G/);
+    assert.match((await cmd('抽選')).content, /あと1名/);
+    const cancel = idOf(await cmd('中止'));
+    await click(cancel, '2');
+    assert.equal(read().state, 'cancelled');
+    const post = await cmd('開催\n2等｜２｜花束\n3等|3|料理');
+    assert.match((await cmd('開催')).content, /開催中/);
+    await click(idOf(first), first.id, '123');
+    assert.deepEqual(read().tickets, {});
+    const join = idOf(post);
+    assert.match((await click(idOf(post, 1), post.id)).content, /参加していません/);
+    const ticket = await click(join, post.id, '1', false);
+    assert.equal(ticket.flags, discord.MessageFlags.Ephemeral);
+    assert.match(ticket.content, /\d{4} 番/);
+    assert.match((await cmd('抽選')).content, /あと5名/);
+    boot();
+    assert.equal((await click(join, post.id, '1', false)).content, ticket.content);
+    for (let n = 2; n <= 100; n++) await click(join, post.id, String(n), false);
+    assert.equal(new Set(Object.values(read().tickets)).size, 100);
+    const draw = idOf(await cmd('抽選'));
+    await click(draw, '3', '98');
+    await click(draw, '3', '99', false);
+    await click(draw, '3', '99', true, 91000);
+    assert.equal(read().state, 'open');
+    const send = channel.send;
+    let sent = 0;
+    channel.send = async data => {
+        if (++sent === 2) throw new Error('simulated interruption');
+        return send(data);
+    };
+    const originalError = console.error;
+    console.error = (...args) => errors.push(args);
+    try { await Promise.all([click(draw, '3'), click(draw, '3')]); }
+    finally { console.error = originalError; channel.send = send; }
+    const saved = read();
+    assert.equal(errors.length, 1);
+    assert.equal(saved.posted, 1);
+    assert.equal(saved.state, 'drawing');
+    assert.deepEqual(saved.awards.map(p => p.winners.length), [1, 2, 3]);
+    const winners = saved.awards.flatMap(p => p.winners);
+    assert.equal(new Set(winners.map(w => w[0])).size, 6);
+    for (const [user, n] of winners) assert.equal(saved.tickets[user], n);
+    boot();
+    await click(idOf(await cmd('抽選')), '4');
+    assert.equal(read().state, 'done');
+    assert.deepEqual(read().awards, saved.awards);
+    const results = calls.filter(c => c.nonce).map(c => c.embeds[0].toJSON());
+    assert.deepEqual(results.map(e => e.title.split(' ')[1].slice(0, 2)), ['3等', '2等', '1等']);
+    assert.equal(results[2].fields[0].value, '100万G');
+    assert.equal(calls.at(-1).embeds[0].toJSON().fields.length, 3);
+    assert.match((await click(join, post.id, '500')).content, /締め切り/);
+    assert.match((await cmd('抽選')).content, /受付中の回がありません/);
+    console.log('team lottery passed: fake Shin routing, permissions, 100 tickets, first prize, cancellation, stale buttons, restart, post recovery and order');
+}
+test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
+    const file = path.join(directory, '1001.json');
+    if (fs.existsSync(file)) fs.unlinkSync(file);
+    fs.rmdirSync(directory);
+});

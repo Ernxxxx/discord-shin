@@ -79,7 +79,8 @@ async function test() {
         { name: '4等', count: 4, gift: '5万G' },
         { name: '5等', count: 10, gift: '1万G' }
     ]);
-    assert.match(post.embeds[0].toJSON().fields[0].name, /最大20名/);
+    assert.deepEqual(post.embeds[0].toJSON().fields[0], { name: '🎁 賞金',
+        value: '1等　100万G ×1名\n2等　50万G ×2名\n3等　10万G ×3名\n4等　5万G ×4名\n5等　1万G ×10名' });
     assert.match((await cmd('開催')).content, /開催中/);
     await click(idOf(first), first.id, '123');
     assert.deepEqual(read().tickets, {});
@@ -87,7 +88,7 @@ async function test() {
     assert.match((await click(idOf(post, 1), post.id)).content, /参加していません/);
     const ticket = await click(join, post.id, '1', false);
     assert.equal(ticket.flags, discord.MessageFlags.Ephemeral);
-    assert.match(ticket.content, /\d{4} 番/);
+    assert.match(ticket.content, /^🎟️ あなたの番号：\*\*\d{4}番\*\*\n参加者：1 \/ 20人\n/);
     assert.match(ticket.content, /1等 100%/);
     const original = read().tickets;
     const repeats = await Promise.all(Array.from({length: 32}, () => click(join, post.id, '1', false)));
@@ -99,7 +100,7 @@ async function test() {
     for (let n = 2; n <= 19; n++) await click(join, post.id, String(n), false);
     assert.match((await cmd('抽選')).content, /参加 19名/);
     const last = await Promise.all(['20','21','22'].map(id => click(join, post.id, id, false)));
-    assert.match(last[0].content, /100%/);
+    assert.match(last[0].content, /参加者：20 \/ 20人/);
     assert.ok(last.slice(1).every(r => r.content.includes('受付は終了')));
     assert.match(calls.at(-1).embeds[0].toJSON().title, /受付終了/);
     assert.equal(idOf(calls.at(-1)), 'lottery:status');
@@ -107,7 +108,7 @@ async function test() {
     assert.match((await click(join, post.id, '1', false)).content, /参加済み/);
     assert.match((await click(join, post.id, '21', false)).content, /受付は終了/);
     assert.match(idOf(await cmd('抽選')), /^lottery:draw:/);
-    assert.match((await click(idOf(post, 1), post.id)).content, /100%.*\n1等 5% ／ 2等 10% ／ 3等 15% ／ 4等 20% ／ 5等 50%/);
+    assert.match((await click(idOf(post, 1), post.id)).content, /今締め切ると：1等 5% ／ 2等 10% ／ 3等 15% ／ 4等 20% ／ 5等 50%/);
     assert.equal(Object.keys(read().tickets).length, 20);
     assert.equal(new Set(Object.values(read().tickets)).size, 20);
     const draw = idOf(await cmd('抽選'));
@@ -182,7 +183,7 @@ async function scheduledTest() {
     assert.equal(read().deadline, deadline);
     for (let n = 1; n <= 30; n++) await click(idOf(post), post.id, String(n), false);
     assert.equal(Object.keys(read().tickets).length, 20);
-    assert.match((await click(idOf(post, 1), post.id)).content, /100%.*\n1等 5% ／ 2等 10% ／ 3等 15% ／ 4等 20% ／ 5等 50%/);
+    assert.match((await click(idOf(post, 1), post.id)).content, /今締め切ると：1等 5% ／ 2等 10% ／ 3等 15% ／ 4等 20% ／ 5等 50%/);
     clock = deadline - 1;
     await tick();
     assert.equal(announcements().length, 0);
@@ -208,7 +209,7 @@ async function scheduledTest() {
     requestTestDraw(directory, channel.id, testPost.id);
     await tick();
     assert.equal(announcements().length, 10);
-    for (const post of announcements().slice(5)) assert.match(post.embeds[0].toJSON().author.name, /賞金配布なし/);
+    for (const post of announcements().slice(5)) assert.equal(post.embeds[0].toJSON().author.name, '【テスト】チーム宝くじ（賞金なし）');
     assert.throws(() => requestTestDraw(directory, channel.id, testPost.id));
     console.log('lottery schedule passed: JST cutoff, restart, one-shot, shortage, test signal and odds');
 }
@@ -223,7 +224,7 @@ async function repairTest() {
     assert.equal(preview.embeds.length, 5);
     const sample = JSON.stringify(preview.embeds);
     assert.equal((sample.match(/ダミー\d\d/g) || []).length, 20);
-    assert.equal(new Set(sample.match(/\d{4} 番/g)).size, 20);
+    assert.equal(new Set(sample.match(/\d{4}番/g)).size, 20);
     assert.ok(!sample.includes('<@'));
     assert.deepEqual(read(), original);
     const edit = channel.messages.edit, write = fs.writeFileSync, log = console.error;
@@ -305,7 +306,9 @@ async function sizeTest() {
 async function liveCountTest() {
     const post = await cmd('開催 1/4 15:00');
     const counter = message => message.embeds[0].toJSON().description.split('\n')[0];
-    assert.match(counter(post), /現在の参加者.*\b0 \/ 20人.*残り20枠/);
+    assert.equal(counter(post), '🎟️ 参加者：0 / 20人（残り20枠）');
+    assert.equal(post.embeds[0].toJSON().description, '🎟️ 参加者：0 / 20人（残り20枠）\n📅 発表：**2027/01/04 15:00**\n\n' +
+        '先着20名・無料・1人1枚（全員当選！）\nボタンを押すと4桁の番号が届きます。\n※20名未満の場合は上位賞から順に抽選');
     const start = calls.length;
     const edit = channel.messages.edit;
     let release;
@@ -327,9 +330,9 @@ async function liveCountTest() {
     const updates = calls.slice(start);
     assert.equal(updates.length, 2);
     assert.ok(updates.every(m => m.edit && m.id === post.id));
-    assert.match(counter(updates[0]), /\b1 \/ 20人.*残り19枠/);
+    assert.equal(counter(updates[0]), '🎟️ 参加者：1 / 20人（残り19枠）');
     assert.match(counter(updates[1]), /12 \/ 20人.*残り8枠/);
-    assert.doesNotMatch(JSON.stringify(updates[1].embeds), /<@|\d{4} 番|100001/);
+    assert.doesNotMatch(JSON.stringify(updates[1].embeds), /<@|\d{4}番|100001/);
     assert.match(updates[1].embeds[0].toJSON().description, /15:00/);
     assert.equal(read().panelPending, undefined);
     await click(idOf(post), post.id, '100001', false);
@@ -351,8 +354,9 @@ async function liveCountTest() {
     assert.equal(read().panelPending, undefined);
     await click(idOf(await cmd('中止')), '4');
     const testPost = await cmd('テスト');
+    assert.match(testPost.embeds[0].toJSON().description, /^🎟️ 参加者：0 \/ 20人（残り20枠）\n【テスト】賞金なし・手動発表\n\n先着20名/);
     await click(idOf(testPost), testPost.id, '100001', false);
-    assert.match(counter(calls.at(-1)), /\b1 \/ 20人.*残り19枠/);
+    assert.equal(counter(calls.at(-1)), '🎟️ 参加者：1 / 20人（残り19枠）');
     await click(idOf(await cmd('中止')), '5');
     console.log('live count passed: simultaneous joins, no duplicate edits, privacy, reschedule and retry');
 }

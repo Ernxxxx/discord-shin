@@ -10,20 +10,17 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags
 const prefix = /^[!！]宝くじ(?:\s+|$)/u;
 const noMentions = { parse: [], repliedUser: false };
 const help = [
-    '🎟️ **チーム宝くじ**　無料・1人1枚。参加は募集のボタンから！',
-    '主催者（サーバー管理権限あり）は同じチャンネルで操作してください。',
-    '1等 100万G（1名）・2等 50万G（2名）・3等 10万G（3名）',
-    '4等 5万G（4名）・5等 1万G（10名）　最大20名・総額最大260万G',
-    '20名未満でも締切時に抽選します。上位賞から人数分の枠を使い、当選者をランダムに決めます。',
-    '`!宝くじ 開催 1/1 15:00`　指定日時に締切・自動発表（日本時間、この回限り）',
-    '`!宝くじ テスト`　実際にボタンで参加。賞金なし・自動発表なし',
-    '`!宝くじ ダミー`　架空の20名で全賞の表示を確認。実際の抽選に影響しません',
-    '`!宝くじ 復旧`　削除した募集や結果を、参加記録を保ったまま再掲',
-    '`!宝くじ 予約 1/1 15:00`　受付中の本番の発表日時を設定・変更',
-    '先着20名で受付終了。1アカウント1回限りで、全員にいずれかの賞が当たります。',
-    '`!宝くじ 状況`　参加人数と募集へのリンク',
-    '`!宝くじ 抽選`　確認後、下位賞から順番に発表',
-    '`!宝くじ 中止`　確認後、受付中の回を中止'
+    '🎟️ **チーム宝くじ**　先着20名・無料・1人1枚（全員当選！）',
+    '1等 100万G×1 ／ 2等 50万G×2 ／ 3等 10万G×3 ／ 4等 5万G×4 ／ 5等 1万G×10',
+    '**主催者用**（サーバー管理権限・同じチャンネルで操作）',
+    '`!宝くじ 開催 1/1 15:00`　募集開始・指定日時に自動発表（日本時間）',
+    '`!宝くじ テスト`　テスト募集（賞金なし・手動発表）',
+    '`!宝くじ 予約 1/1 15:00`　発表日時を変更',
+    '`!宝くじ 状況`　参加状況を確認',
+    '`!宝くじ 抽選`　締め切って発表',
+    '`!宝くじ 中止`　受付中の回を中止',
+    '`!宝くじ 復旧`　募集投稿を再掲（参加記録は保持）',
+    '`!宝くじ ダミー`　架空の20名で発表例を表示'
 ].join('\n');
 
 class Rule extends Error {}
@@ -42,11 +39,10 @@ function parseDeadline(input, now) {
     return deadline;
 }
 
+const when = t => new Date(t + jst).toISOString().slice(0, 16).replace('T', ' ').replaceAll('-', '/');
 function timing(event) {
-    if (event.test) return '【テスト】賞金の配布はありません。主催者の合図で結果を発表します。';
-    if (!event.deadline) return '主催者の操作で結果を発表します。';
-    const [day, time] = new Date(event.deadline + jst).toISOString().slice(0, 16).split('T');
-    return `自動発表　**${day.replaceAll('-', '/')} ${time}（日本時間）**`;
+    if (event.test) return '【テスト】賞金なし・手動発表';
+    return event.deadline ? `📅 発表：**${when(event.deadline)}**` : '📅 発表：主催者が実施';
 }
 
 function prizes(lines) {
@@ -65,9 +61,9 @@ const count = event => Object.keys(event.tickets).length;
 const full = event => event.limit && count(event) >= event.limit;
 const stateLabel = event => event.state === 'open' && full(event) ? '満員・受付終了' : states[event.state];
 const number = n => String(n).padStart(4, '0');
-const label = p => `${escapeMarkdown(p.name)}　${escapeMarkdown(p.gift)}（${p.count}名）`;
+const label = p => `${escapeMarkdown(p.name)}　${escapeMarkdown(p.gift)} ×${p.count}名`;
 const winners = (p, demo = false) => p.winners.map(([user, n]) =>
-    `🎟️ **${number(n)} 番**　${demo ? user : `<@${user}>`}`).join('\n');
+    `🎟️ **${number(n)}番**　${demo ? user : `<@${user}>`}`).join('\n');
 const states = { open: '受付中', drawing: '発表中', done: '当選結果', cancelled: '中止', empty: '参加者なし・終了' };
 
 function allocation(awards, size) {
@@ -90,11 +86,9 @@ function newNumber(tickets) {
 
 function odds(event) {
     const n = count(event);
-    if (!n) return 'まだ応募はありません。';
-    const active = allocation(event.awards, n);
+    if (!n) return '';
     const rate = k => Number((100 * k / n).toFixed(2)) + '%';
-    return `現在の${n}名で締め切った場合の当選確率 **${rate(slots(active))}**\n` +
-        active.map(p => `${escapeMarkdown(p.name)} ${rate(p.count)}`).join(' ／ ');
+    return '今締め切ると：' + allocation(event.awards, n).map(p => `${escapeMarkdown(p.name)} ${rate(p.count)}`).join(' ／ ');
 }
 
 function button(id, text, style = ButtonStyle.Secondary) {
@@ -103,36 +97,33 @@ function button(id, text, style = ButtonStyle.Secondary) {
 
 function panel(event) {
     const { state, awards } = event;
-    const embed = new EmbedBuilder().setTitle(`${event.test ? '【テスト】' : ''}🎟️ チーム宝くじ ｜ ${stateLabel(event)}`)
+    const embed = new EmbedBuilder().setTitle(`${event.test ? '【テスト】' : ''}🎟️ チーム宝くじ｜${stateLabel(event)}`)
         .setColor(state === 'done' ? 0xffb632 : 0x5865f2);
     const buttons = [];
     if (state === 'open') {
-        const intro = full(event) ? '20名に達したため受付を終了しました。発表までお待ちください。'
-            : '先着20名・無料・1アカウント1枚。全員当選！\n「くじを引く」で参加すると、4桁の番号を本人だけに表示します。\n20名未満でも上位賞から人数分の枠を使い、ランダムに抽選します。';
+        const intro = full(event) ? '満員のため締め切りました。発表をお待ちください。'
+            : '先着20名・無料・1人1枚（全員当選！）\nボタンを押すと4桁の番号が届きます。\n※20名未満の場合は上位賞から順に抽選';
         const limit = event.limit || slots(awards);
         const joined = count(event);
         const seats = joined < limit ? `残り${limit - joined}枠` : '満員';
-        const counter = `🎟️ 現在の参加者　**${joined} / ${limit}人**　${seats}`;
+        const counter = `🎟️ 参加者：${joined} / ${limit}人（${seats}）`;
         embed.setDescription(`${counter}\n${timing(event)}\n\n${intro}`)
-            .setFooter({ text: '当選番号と当選者はこのチャンネルに掲載します。' });
-        embed.addFields({ name: `🎁 景品（最大${slots(awards)}名）`, value: awards.slice(0, 5).map(label).join('\n') });
-        if (awards.length > 5) embed.addFields({ name: '🎁 その他の賞', value: awards.slice(5).map(label).join('\n') });
+            .setFooter({ text: '結果はこのチャンネルで発表します' });
+        embed.addFields({ name: '🎁 賞金', value: awards.map(label).join('\n') });
         if (!full(event)) buttons.push(button('join', '🎟️ くじを引く', ButtonStyle.Primary));
     } else if (state === 'empty') {
-        embed.setDescription('参加者がいなかったため、抽選せずに終了しました。');
+        embed.setDescription('参加者がいなかったため終了しました。');
     } else if (state === 'cancelled') {
-        embed.setDescription('この回のくじは無効です。');
+        embed.setDescription('この回は中止しました。');
     } else {
-        const thanks = event.test ? 'テストへのご協力ありがとうございました。賞金の配布はありません。'
-            : 'おめでとうございます！ 景品は主催者からお渡しします。';
-        embed.setDescription(`参加 ${count(event)}名 ／ 当選 ${slots(awards)}名\n` +
-            (state === 'done' ? thanks : '受付終了。まもなく当選者を発表します！'));
+        const thanks = event.test ? 'テストのため賞金はありません。' : 'おめでとうございます！ 賞金は主催者からお渡しします。';
+        embed.setDescription(`参加 ${count(event)}名（全員当選）\n` + (state === 'done' ? thanks : 'まもなく発表します！'));
         if (state === 'done') {
             for (const p of awards) embed.addFields({ name: label(p), value: winners(p) });
         }
     }
-    if (state === 'done') buttons.push(button('status', '自分の当選結果を確認'));
-    if (state === 'open' || state === 'drawing') buttons.push(button('status', '番号・参加人数・当選確率'));
+    if (state === 'done') buttons.push(button('status', '自分の結果を確認'));
+    if (state === 'open' || state === 'drawing') buttons.push(button('status', '自分の番号を確認'));
     return { allowedMentions: noMentions, embeds: [embed],
         components: buttons.length ? [new ActionRowBuilder().addComponents(buttons)] : [] };
 }
@@ -153,13 +144,13 @@ function draw(event) {
 
 function announcement(event, index, demo = false) {
     const p = event.awards[index];
-    const title = event.test ? '【テスト】チーム宝くじ ｜ 賞金配布なし' : 'チーム宝くじ';
+    const title = demo ? '【ダミー】チーム宝くじ（賞金なし）' : event.test ? '【テスト】チーム宝くじ（賞金なし）' : '🎟️ チーム宝くじ';
     const progress = `${event.awards.length - index} / ${event.awards.length}`;
-    return new EmbedBuilder().setAuthor({ name: demo ? '【ダミー・賞金なし】チーム宝くじ' : title })
-        .setTitle(`${index === 0 ? '👑' : '🎉'} ${escapeMarkdown(p.name)}　当選発表！`)
-        .setDescription(winners(p, demo)).addFields({ name: demo ? '🎁 景品（表示例）' : '🎁 景品', value: escapeMarkdown(p.gift) })
+    return new EmbedBuilder().setAuthor({ name: title })
+        .setTitle(`${index === 0 ? '👑' : '🎉'} ${escapeMarkdown(p.name)} 当選発表`)
+        .setDescription(winners(p, demo)).addFields({ name: '🎁 賞金', value: escapeMarkdown(p.gift) })
         .setColor(index === 0 ? 0xffb632 : 0x5865f2)
-        .setFooter({ text: `${demo ? '架空の当選例です' : 'おめでとうございます！'}　${progress}` });
+        .setFooter({ text: `${demo ? '架空の当選例' : 'おめでとうございます！'}　${progress}` });
 }
 
 function preview() {
@@ -311,7 +302,7 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
                 if (event.test) fs.unlinkSync(signal(event));
             }
             if (event.emptyNotice) {
-                await channel.send({ content: '🎟️ チーム宝くじは参加者がいなかったため、抽選せずに終了しました。',
+                await channel.send({ content: '🎟️ チーム宝くじは参加者がいなかったため終了しました。',
                     allowedMentions: noMentions, nonce: `none-${event.id}`, enforceNonce: true });
                 delete event.emptyNotice;
                 save(id, event);
@@ -383,7 +374,9 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
             return reply(timing(next));
         }
         const cancel = action === '中止';
-        if (event.state === 'open' && !cancel && (event.test || event.deadline)) throw new Rule(timing(event));
+        if (event.state === 'open' && !cancel && (event.test || event.deadline)) {
+            throw new Rule(event.test ? 'テストは主催者の合図で発表します。' : `${when(event.deadline)} に自動発表します。`);
+        }
         if (event.state !== 'open' && !(event.state === 'drawing' && !cancel)) throw new Rule('受付中の回がありません。');
         if (!cancel && !count(event)) throw new Rule('参加者がいません。受付を続けます。');
         const mode = cancel ? 'cancel' : event.state === 'drawing' ? 'resume' : 'draw';
@@ -413,15 +406,16 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
                 save(channel.id, event);
             }
             const ticket = event.tickets[user];
-            const text = ticket ? `あなたの番号は **${number(ticket)} 番** です。` : 'この回には参加していません。';
-            const notice = mode === 'join' && alreadyJoined ? '参加済みです。2回目の応募はできません。\n' : '';
+            const text = ticket ? `🎟️ あなたの番号：**${number(ticket)}番**` : 'この回には参加していません。';
+            const notice = mode === 'join' && alreadyJoined ? '参加済みです（1人1枚）。\n' : '';
             if (event.state === 'done') {
                 const win = event.awards.find(p => p.winners.some(([winner]) => winner === user));
-                const detail = win ? `🎉 **${win.name}　${win.gift}**${event.test ? '（テスト・賞金なし）' : ''}`
-                    : ticket ? '今回は当選していません。' : '';
-                return i.reply({ content: `🎟️ ${text}\n${detail}`, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
+                const detail = win ? `\n🎉 **${win.name}　${win.gift}**${event.test ? '（テスト・賞金なし）' : ''}` : '';
+                return i.reply({ content: text + detail, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
             }
-            const result = { content: `${notice}🎟️ ${text}\n参加 ${count(event)}名\n${odds(event)}`, flags: MessageFlags.Ephemeral };
+            const limit = event.limit || slots(event.awards);
+            const info = [`参加者：${count(event)} / ${limit}人`, odds(event)].filter(Boolean).join('\n');
+            const result = { content: `${notice}${text}\n${info}`, flags: MessageFlags.Ephemeral };
             if (mode !== 'join' || alreadyJoined) return i.reply(result);
             await Promise.all([i.reply(result), refreshCount(channel, event)]);
             return;

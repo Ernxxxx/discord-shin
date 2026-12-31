@@ -13,9 +13,12 @@ const help = [
     '🎟️ **チーム宝くじ**　無料・1人1枚。参加は募集のボタンから！',
     '主催者（サーバー管理権限あり）は同じチャンネルで操作してください。',
     '1等 100万G（1名）・2等 50万G（2名）・3等 10万G（3名）',
-    '4等 5万G（4名）・5等 1万G（10名）　合計20名・総額260万G',
+    '4等 5万G（4名）・5等 1万G（10名）　最大20名・総額最大260万G',
+    '20名未満でも締切時に抽選します。上位賞から人数分の枠を使い、当選者をランダムに決めます。',
     '`!宝くじ 開催 1/1 15:00`　指定日時に締切・自動発表（日本時間、この回限り）',
     '`!宝くじ テスト`　実際にボタンで参加。賞金なし・自動発表なし',
+    '`!宝くじ ダミー`　架空の20名で全賞の表示を確認。実際の抽選に影響しません',
+    '`!宝くじ 復旧`　削除した募集や結果を、参加記録を保ったまま再掲',
     '`!宝くじ 予約 1/1 15:00`　受付中の本番の発表日時を設定・変更',
     '先着20名で受付終了。1アカウント1回限りで、全員にいずれかの賞が当たります。',
     '`!宝くじ 状況`　参加人数と募集へのリンク',
@@ -63,17 +66,35 @@ const full = event => event.limit && count(event) >= event.limit;
 const stateLabel = event => event.state === 'open' && full(event) ? '満員・受付終了' : states[event.state];
 const number = n => String(n).padStart(4, '0');
 const label = p => `${escapeMarkdown(p.name)}　${escapeMarkdown(p.gift)}（${p.count}名）`;
-const winners = p => p.winners.map(([user, n]) => `🎟️ **${number(n)} 番**　<@${user}>`).join('\n');
-const states = { open: '受付中', drawing: '発表中', done: '当選結果', cancelled: '中止' };
+const winners = (p, demo = false) => p.winners.map(([user, n]) =>
+    `🎟️ **${number(n)} 番**　${demo ? user : `<@${user}>`}`).join('\n');
+const states = { open: '受付中', drawing: '発表中', done: '当選結果', cancelled: '中止', empty: '参加者なし・終了' };
+
+function allocation(awards, size) {
+    const result = [];
+    for (const award of awards) {
+        if (!size) break;
+        const count = Math.min(size, award.count);
+        result.push({ ...award, count });
+        size -= count;
+    }
+    return result;
+}
+
+function newNumber(tickets) {
+    const used = new Set(Object.values(tickets));
+    let n;
+    do { n = randomInt(1, 10000); } while (used.has(n));
+    return n;
+}
 
 function odds(event) {
     const n = count(event);
-    const total = slots(event.awards);
-    if (!event.limit && n < total) return `抽選まであと${total - n}名必要です。`;
-    const rate = k => Number((100 * k / (event.limit || n)).toFixed(2)) + '%';
-    const basis = event.limit ? `${event.limit}名そろった場合の当選確率` : 'この人数での当選確率';
-    return `${basis} **${rate(total)}**\n` +
-        event.awards.map(p => `${escapeMarkdown(p.name)} ${rate(p.count)}`).join(' ／ ');
+    if (!n) return 'まだ応募はありません。';
+    const active = allocation(event.awards, n);
+    const rate = k => Number((100 * k / n).toFixed(2)) + '%';
+    return `現在の${n}名で締め切った場合の当選確率 **${rate(slots(active))}**\n` +
+        active.map(p => `${escapeMarkdown(p.name)} ${rate(p.count)}`).join(' ／ ');
 }
 
 function button(id, text, style = ButtonStyle.Secondary) {
@@ -87,12 +108,14 @@ function panel(event) {
     const buttons = [];
     if (state === 'open') {
         const intro = full(event) ? '20名に達したため受付を終了しました。発表までお待ちください。'
-            : '先着20名・無料・1アカウント1枚。20名そろうと全員に1つずつ当たります。\n「くじを引く」で参加！ 4桁の番号は本人だけに表示します。';
+            : '先着20名・無料・1アカウント1枚。全員当選！\n「くじを引く」で参加すると、4桁の番号を本人だけに表示します。\n20名未満でも上位賞から人数分の枠を使い、ランダムに抽選します。';
         embed.setDescription(timing(event) + '\n\n' + intro)
             .setFooter({ text: '当選番号と当選者はこのチャンネルに掲載します。' });
-        embed.addFields({ name: `🎁 景品（計${slots(awards)}名）`, value: awards.slice(0, 5).map(label).join('\n') });
+        embed.addFields({ name: `🎁 景品（最大${slots(awards)}名）`, value: awards.slice(0, 5).map(label).join('\n') });
         if (awards.length > 5) embed.addFields({ name: '🎁 その他の賞', value: awards.slice(5).map(label).join('\n') });
         if (!full(event)) buttons.push(button('join', '🎟️ くじを引く', ButtonStyle.Primary));
+    } else if (state === 'empty') {
+        embed.setDescription('参加者がいなかったため、抽選せずに終了しました。');
     } else if (state === 'cancelled') {
         embed.setDescription('この回のくじは無効です。');
     } else {
@@ -104,14 +127,16 @@ function panel(event) {
             for (const p of awards) embed.addFields({ name: label(p), value: winners(p) });
         }
     }
-    if (state !== 'cancelled') buttons.push(button('status', '番号・参加人数・当選確率'));
+    if (state === 'done') buttons.push(button('status', '自分の当選結果を確認'));
+    if (state === 'open' || state === 'drawing') buttons.push(button('status', '番号・参加人数・当選確率'));
     return { allowedMentions: noMentions, embeds: [embed],
         components: buttons.length ? [new ActionRowBuilder().addComponents(buttons)] : [] };
 }
 
 function draw(event) {
     const pool = Object.entries(event.tickets);
-    if (pool.length < slots(event.awards)) throw new Rule(`あと${slots(event.awards) - pool.length}名必要です。受付は続いています。`);
+    if (!pool.length) throw new Rule('参加者がいません。');
+    event.awards = allocation(event.awards, pool.length);
     for (const p of event.awards) {
         p.winners = [];
         for (let i = 0; i < p.count; i++) {
@@ -120,6 +145,30 @@ function draw(event) {
     }
     event.state = 'drawing';
     event.posted = 0;
+}
+
+function announcement(event, index, demo = false) {
+    const p = event.awards[index];
+    const title = event.test ? '【テスト】チーム宝くじ ｜ 賞金配布なし' : 'チーム宝くじ';
+    const progress = `${event.awards.length - index} / ${event.awards.length}`;
+    return new EmbedBuilder().setAuthor({ name: demo ? '【ダミー・賞金なし】チーム宝くじ' : title })
+        .setTitle(`${index === 0 ? '👑' : '🎉'} ${escapeMarkdown(p.name)}　当選発表！`)
+        .setDescription(winners(p, demo)).addFields({ name: demo ? '🎁 景品（表示例）' : '🎁 景品', value: escapeMarkdown(p.gift) })
+        .setColor(index === 0 ? 0xffb632 : 0x5865f2)
+        .setFooter({ text: `${demo ? '架空の当選例です' : 'おめでとうございます！'}　${progress}` });
+}
+
+function preview() {
+    const event = { tickets: {}, awards: prizes([]) };
+    for (let i = 1; i <= slots(event.awards); i++) {
+        event.tickets[`ダミー${String(i).padStart(2, '0')}`] = newNumber(event.tickets);
+    }
+    draw(event);
+    return {
+        embeds: event.awards.map((_, i) => announcement(event, i, true)).reverse(),
+        flags: MessageFlags.SuppressNotifications,
+        allowedMentions: noMentions
+    };
 }
 
 // Shin is a single PM2 process. Keep synchronous mutations atomic across button presses.
@@ -141,33 +190,60 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
         fs.renameSync(target + '.tmp', target);
     }
 
+    // The saved event is authoritative. Retry interrupted edits after a restart.
+    async function syncPanel(channel, event) {
+        const data = panel(event);
+        try { await channel.messages.edit(event.id, data); }
+        catch (error) {
+            if (error.code !== 10008) throw error;
+            const oldId = event.id;
+            const replacement = await channel.send({ ...data, nonce: `fix-${oldId}`, enforceNonce: true });
+            event.id = replacement.id;
+            event.revision = (event.revision || 0) + 1;
+        }
+        delete event.panelPending;
+        save(channel.id, event);
+        retryAfter.delete(channel.id);
+    }
+
+    async function updatePanel(channel, event) {
+        event.panelPending = true;
+        save(channel.id, event);
+        try { await syncPanel(channel, event); }
+        catch (error) {
+            console.error('Lottery panel sync failed:', channel.id, error.code || error.name);
+            throw new Rule(`設定は保存済みです。${event.state === 'open' ? timing(event) : stateLabel(event)}\n投稿の更新を再試行します。「!宝くじ 復旧」でも更新できます。`);
+        }
+    }
+
     async function publish(channel, event) {
-        const edit = async data => {
-            try { await channel.messages.edit(event.id, data); }
-            catch (error) {
-                if (error.code !== 10008) throw error;
-                if (event.state !== 'drawing') await channel.send(data);
-            }
-        };
-        await edit(panel(event));
-        if (event.state === 'cancelled') return;
+        if (event.state !== 'drawing') return syncPanel(channel, event);
+        if (!event.posted && !event.pendingPost) await syncPanel(channel, event);
         while (event.posted < event.awards.length) {
             if (event.posted) await pause(5000);
             const index = event.awards.length - 1 - event.posted;
-            const p = event.awards[index];
-            const embed = new EmbedBuilder().setAuthor({ name: event.test ? '【テスト】チーム宝くじ ｜ 賞金配布なし' : 'チーム宝くじ' })
-                .setTitle(`${index === 0 ? '👑' : '🎉'} ${escapeMarkdown(p.name)}　当選発表！`)
-                .setDescription(winners(p)).addFields({ name: '🎁 景品', value: escapeMarkdown(p.gift) })
-                .setColor(index === 0 ? 0xffb632 : 0x5865f2)
-                .setFooter({ text: `おめでとうございます！　${event.posted + 1} / ${event.awards.length}` });
-            await channel.send({ embeds: [embed], allowedMentions: noMentions,
-                nonce: `${event.id}-${index}`, enforceNonce: true });
+            const embed = announcement(event, index);
+            const marker = `https://discord.com/channels/${channel.guildId}/${channel.id}/${event.id}`;
+            if (channel.guildId) embed.setURL(marker);
+            // If a send succeeded but progress was not saved, reconcile before retrying.
+            let sent;
+            if (event.pendingPost && channel.guildId) {
+                const recent = await channel.messages.fetch({ limit: 100 });
+                sent = recent.find(m => m.author.id === channel.client.user.id &&
+                    m.embeds[0]?.url === marker && m.embeds[0]?.title === embed.data.title);
+            }
+            if (!sent) {
+                event.pendingPost = true;
+                save(channel.id, event);
+                await channel.send({ embeds: [embed], allowedMentions: noMentions,
+                    nonce: `${event.id}-${index}`, enforceNonce: true });
+            }
+            delete event.pendingPost;
             event.posted++;
             save(channel.id, event);
         }
         event.state = 'done';
-        await edit(panel(event));
-        save(channel.id, event);
+        await updatePanel(channel, event);
     }
 
     // Only the matching test message can consume an operator's one-off signal.
@@ -180,27 +256,34 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
     async function processDue(client, id) {
         if (busy.has(id) || retryAfter.get(id) > now()) return;
         const event = read(id);
-        if (!event || !['open', 'drawing'].includes(event.state)) return;
-        if (event.state === 'open' ? !due(event) : !event.automatic) return;
+        if (!event) return;
+        const start = event.state === 'open' && due(event);
+        const resume = event.state === 'drawing' && event.automatic;
+        if (!start && !resume && !event.panelPending && !event.emptyNotice) return;
         busy.add(id);
         try {
             const channel = await client.channels.fetch(id);
-            if (event.state === 'open') {
-                if (count(event) < slots(event.awards)) {
-                    if (event.test) fs.unlinkSync(signal(event));
-                    event.deadline = null;
-                    save(id, event);
-                    await channel.messages.edit(event.id, panel(event));
-                    await channel.send({ content: `参加人数が足りないため受付を続けます。あと${slots(event.awards) - count(event)}名必要です。発表時刻は再設定してください。`,
-                        allowedMentions: noMentions });
-                    return;
+            if (start) {
+                if (count(event) === 0) {
+                    event.state = 'empty';
+                    event.emptyNotice = true;
+                    event.panelPending = true;
+                } else {
+                    draw(event);
+                    event.automatic = true;
+                    delete event.panelPending;
                 }
-                draw(event);
-                event.automatic = true;
                 save(id, event);
                 if (event.test) fs.unlinkSync(signal(event));
             }
-            await publish(channel, event);
+            if (event.emptyNotice) {
+                await channel.send({ content: '🎟️ チーム宝くじは参加者がいなかったため、抽選せずに終了しました。',
+                    allowedMentions: noMentions, nonce: `none-${event.id}`, enforceNonce: true });
+                delete event.emptyNotice;
+                save(id, event);
+            }
+            if (event.state === 'drawing') await publish(channel, event);
+            else if (event.panelPending) await syncPanel(channel, event);
             retryAfter.delete(id);
         } finally { busy.delete(id); }
     }
@@ -222,10 +305,11 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
         const reply = content => message.reply({ content, allowedMentions: noMentions });
         const [header, ...lines] = message.content.replace(prefix, '').trim().split(/\r?\n/);
         const [action, ...args] = header.trim().split(/\s+/);
-        if (!message.guildId || !['開催', 'テスト', '予約', '状況', '抽選', '中止'].includes(action)) return reply(help);
+        if (!message.guildId || !['開催', 'テスト', '予約', '状況', '抽選', '中止', '復旧', 'ダミー', 'プレビュー'].includes(action)) return reply(help);
         if (args.length && !['開催', '予約'].includes(action)) throw new Rule('日時指定は本番の「開催」「予約」で使えます。');
         if (!message.member?.permissions.has(PermissionFlagsBits.ManageGuild)) throw new Rule('主催者の操作には「サーバー管理」権限が必要です。');
         if (busy.has(channel.id)) throw new Rule('ただいま処理中です。');
+        if (action === 'ダミー' || action === 'プレビュー') return channel.send(preview());
         const event = read(channel.id);
         if (action === '開催' || action === 'テスト') {
             if (event && ['open', 'drawing'].includes(event.state)) throw new Rule('すでに開催中です。「!宝くじ 状況」で確認できます。');
@@ -241,69 +325,81 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
                     await post.edit({ content: '募集を開始できませんでした。', components: [], embeds: [] });
                     throw error;
                 }
+                retryAfter.delete(channel.id);
             } finally { busy.delete(channel.id); }
             return;
         }
         if (!event) throw new Rule('このチャンネルに宝くじはありません。');
-        const summary = `${event.test ? '【テスト】' : ''}${stateLabel(event)}　参加 ${count(event)}名 ／ 当選枠 ${slots(event.awards)}名`;
+        const summary = `${event.test ? '【テスト】' : ''}${stateLabel(event)}　参加 ${count(event)}名 ／ 定員 ${event.limit || slots(event.awards)}名`;
         if (action === '状況') return reply(`${summary}\n${event.state === 'open' ? timing(event) + '\n' : ''}https://discord.com/channels/${message.guildId}/${channel.id}/${event.id}`);
+        if (action === '復旧') {
+            if (event.state === 'drawing') throw new Rule('発表中です。中断した場合は「!宝くじ 抽選」で再開できます。');
+            if (event.state === 'open' && due(event)) throw new Rule('締切を迎えました。発表をお待ちください。');
+            busy.add(channel.id);
+            try { await updatePanel(channel, event); }
+            finally { busy.delete(channel.id); }
+            return reply(`参加記録を保って更新しました。https://discord.com/channels/${message.guildId}/${channel.id}/${event.id}`);
+        }
         if (action === '予約') {
             if (event.state !== 'open' || event.test || due(event)) throw new Rule('受付中の本番のみ予約できます。');
-            const next = { ...event, deadline: parseDeadline(args.join(' '), now()) };
+            const next = { ...event, deadline: parseDeadline(args.join(' '), now()), revision: (event.revision || 0) + 1 };
             busy.add(channel.id);
-            try {
-                await channel.messages.edit(event.id, panel(next));
-                save(channel.id, next);
-            } finally { busy.delete(channel.id); }
+            try { await updatePanel(channel, next); }
+            finally { busy.delete(channel.id); }
             return reply(timing(next));
         }
         const cancel = action === '中止';
         if (event.state === 'open' && !cancel && (event.test || event.deadline)) throw new Rule(timing(event));
         if (event.state !== 'open' && !(event.state === 'drawing' && !cancel)) throw new Rule('受付中の回がありません。');
-        if (!cancel && count(event) < slots(event.awards)) throw new Rule(`${summary}。あと${slots(event.awards)-count(event)}名必要です。受付を続けます。`);
+        if (!cancel && !count(event)) throw new Rule('参加者がいません。受付を続けます。');
         const mode = cancel ? 'cancel' : event.state === 'drawing' ? 'resume' : 'draw';
         const caption = { draw: '締め切って抽選', cancel: '開催を中止', resume: '確定済みの結果で発表を再開' }[mode];
         await message.reply({ content: `${summary}\n${caption}しますか？ 操作した主催者のみ90秒以内に確定できます。`,
             allowedMentions: noMentions, components: [new ActionRowBuilder().addComponents(
-                button(`${mode}:${event.id}:${message.author.id}`, caption, ButtonStyle.Danger))] });
+                button(`${mode}:${event.id}:${message.author.id}:${event.revision || 0}`, caption, ButtonStyle.Danger))] });
     }
 
     async function interact(i) {
         if (!i.guildId || i.user.bot) return;
         const channel = i.channel;
-        const [, mode, id, owner] = i.customId.split(':');
+        const [, mode, id, owner, revision] = i.customId.split(':');
         const user = i.user.id;
         const event = read(channel.id);
         if (!event || event.id !== (id || i.message.id)) throw new Rule('この回の受付は終了しています。最新の募集を確認してください。');
         if (mode === 'join' || mode === 'status') {
             if (event.state === 'cancelled') throw new Rule('この回は中止されました。');
+            if (event.state === 'empty') throw new Rule('この回は参加者なしで終了しました。');
             if (mode === 'join' && (event.state !== 'open' || due(event))) throw new Rule('この回は締め切りました。');
             const alreadyJoined = Object.hasOwn(event.tickets, user);
             if (mode === 'join' && !alreadyJoined) {
                 if (full(event)) throw new Rule('先着20名に達したため、受付は終了しました。');
                 if (busy.has(channel.id)) throw new Rule('処理中です。少し待ってもう一度押してください。');
-                const used = new Set(Object.values(event.tickets));
-                const free = [];
-                for (let n = 1; n <= 9999; n++) if (!used.has(n)) free.push(n);
-                if (!free.length) throw new Rule('発券上限に達しました。');
-                event.tickets[user] = free[randomInt(free.length)];
+                event.tickets[user] = newNumber(event.tickets);
+                if (full(event)) event.panelPending = true;
                 save(channel.id, event);
             }
             const ticket = event.tickets[user];
             const text = ticket ? `あなたの番号は **${number(ticket)} 番** です。` : 'この回には参加していません。';
             const notice = mode === 'join' && alreadyJoined ? '参加済みです。2回目の応募はできません。\n' : '';
+            if (event.state === 'done') {
+                const win = event.awards.find(p => p.winners.some(([winner]) => winner === user));
+                const detail = win ? `🎉 **${win.name}　${win.gift}**${event.test ? '（テスト・賞金なし）' : ''}`
+                    : ticket ? '今回は当選していません。' : '';
+                return i.reply({ content: `🎟️ ${text}\n${detail}`, flags: MessageFlags.Ephemeral, allowedMentions: noMentions });
+            }
             const result = { content: `${notice}🎟️ ${text}\n参加 ${count(event)}名\n${odds(event)}`, flags: MessageFlags.Ephemeral };
             if (mode !== 'join' || alreadyJoined || !full(event)) return i.reply(result);
             // The twentieth ticket is durable before the UI changes. Late clicks cannot enter.
             busy.add(channel.id);
             try {
-                const [reply, edit] = await Promise.allSettled([i.reply(result), channel.messages.edit(event.id, panel(event))]);
+                const [reply, edit] = await Promise.allSettled([i.reply(result), syncPanel(channel, event)]);
                 if (edit.status === 'rejected') console.error('Lottery full panel update failed:', edit.reason.code);
                 if (reply.status === 'rejected') throw reply.reason;
             } finally { busy.delete(channel.id); }
             return;
         }
         if (owner !== user || !i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)) throw new Rule('操作した主催者のみ確定できます。');
+        if (revision !== String(event.revision || 0)) throw new Rule('予約が変更されました。もう一度コマンドを実行してください。');
         if (Date.now() - i.message.createdTimestamp > 90000) throw new Rule('確認期限切れです。もう一度コマンドを実行してください。');
         if (busy.has(channel.id) || event.state !== ({ draw: 'open', cancel: 'open', resume: 'drawing' })[mode]) throw new Rule('処理中または実行済みです。');
         if (event.state === 'open' && (due(event) || (mode === 'draw' && (event.deadline || event.test)))) throw new Rule('予約または締切を確認してください。');
@@ -311,7 +407,12 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
         try {
             // Persist the result before any asynchronous Discord request; recovery never redraws.
             if (mode === 'draw') draw(event);
-            if (mode === 'cancel') event.state = 'cancelled';
+            if (mode === 'cancel') {
+                event.state = 'cancelled';
+                event.panelPending = true;
+            } else {
+                delete event.panelPending;
+            }
             save(channel.id, event);
             await i.update({ content: mode === 'cancel' ? '開催を中止しました。' : '抽選結果が確定しました。', components: [] });
             await publish(channel, event);

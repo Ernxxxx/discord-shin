@@ -67,7 +67,7 @@ async function test() {
     assert.match((await cmd('開催\n6等｜２｜花束')).content, /追加の賞/);
     const first = await cmd('開催');
     assert.equal(read().awards.length, 5);
-    assert.match((await cmd('抽選')).content, /あと20名/);
+    assert.match((await cmd('抽選')).content, /参加者がいません/);
     const cancel = idOf(await cmd('中止'));
     await click(cancel, '2');
     assert.equal(read().state, 'cancelled');
@@ -79,7 +79,7 @@ async function test() {
         { name: '4等', count: 4, gift: '5万G' },
         { name: '5等', count: 10, gift: '1万G' }
     ]);
-    assert.match(post.embeds[0].toJSON().fields[0].name, /計20名/);
+    assert.match(post.embeds[0].toJSON().fields[0].name, /最大20名/);
     assert.match((await cmd('開催')).content, /開催中/);
     await click(idOf(first), first.id, '123');
     assert.deepEqual(read().tickets, {});
@@ -88,7 +88,7 @@ async function test() {
     const ticket = await click(join, post.id, '1', false);
     assert.equal(ticket.flags, discord.MessageFlags.Ephemeral);
     assert.match(ticket.content, /\d{4} 番/);
-    assert.match((await cmd('抽選')).content, /あと19名/);
+    assert.match(ticket.content, /1等 100%/);
     const original = read().tickets;
     const repeats = await Promise.all(Array.from({length: 32}, () => click(join, post.id, '1', false)));
     assert.ok(repeats.every(r => r.content.includes('参加済み') && r.flags === discord.MessageFlags.Ephemeral));
@@ -97,7 +97,7 @@ async function test() {
     assert.match((await click(join, post.id, '1', false)).content, /参加済み/);
     assert.deepEqual(read().tickets, original);
     for (let n = 2; n <= 19; n++) await click(join, post.id, String(n), false);
-    assert.match((await cmd('抽選')).content, /あと1名/);
+    assert.match((await cmd('抽選')).content, /参加 19名/);
     const last = await Promise.all(['20','21','22'].map(id => click(join, post.id, id, false)));
     assert.match(last[0].content, /100%/);
     assert.ok(last.slice(1).every(r => r.content.includes('受付は終了')));
@@ -144,12 +144,15 @@ async function test() {
     assert.match((await click(join, post.id, '500')).content, /締め切り/);
     assert.match((await cmd('抽選')).content, /受付中の回がありません/);
     await scheduledTest();
+    await repairTest();
+    await sizeTest();
+    await deliveryTest();
     console.log('team lottery passed: 20 seats, 32 duplicate clicks, racing last seat, five awards, restart and recovery');
 }
 async function scheduledTest() {
     const gateway = { channels: { fetch: async id => { assert.equal(id, channel.id); return channel; } } };
     const tick = () => lottery.runDue(gateway);
-    const announcements = () => calls.filter(c => c.nonce);
+    const announcements = () => calls.filter(c => c.nonce && c.embeds?.[0]?.data?.title?.includes('当選発表'));
     calls.length = 0;
     assert.match((await cmd('開催 2/30 15:00')).content, /存在しない/);
     assert.match((await cmd('開催 1/1 00:30')).content, /未来/);
@@ -158,16 +161,20 @@ async function scheduledTest() {
     assert.match(early.embeds[0].toJSON().description, /2027\/01\/01 01:01/);
     clock += 60000;
     await tick();
-    assert.equal(read().state, 'open');
-    assert.equal(read().deadline, null);
-    assert.match(calls.at(-1).content, /あと20名/);
-    for (let n = 1; n <= 20; n++) await click(idOf(early), early.id, String(n), false);
+    assert.equal(read().state, 'empty');
+    assert.equal(calls.filter(c => c.content?.includes('参加者がいなかった')).length, 1);
+    assert.equal(calls.at(-1).components.length, 0);
+    await tick();
+    const changed = await cmd('開催');
+    await click(idOf(changed), changed.id, '1', false);
     const stale = idOf(await cmd('抽選'));
+    const oldCancel = idOf(await cmd('中止'));
     await cmd('予約 ２０２７／１／１ １５：００');
-    await click(stale, '12');
+    assert.match((await click(stale, '12')).content, /変更/);
+    assert.match((await click(oldCancel, '13')).content, /変更/);
     assert.equal(read().state, 'open');
     assert.match((await cmd('抽選')).content, /自動発表/);
-    assert.throws(() => requestTestDraw(directory, channel.id, early.id));
+    assert.throws(() => requestTestDraw(directory, channel.id, changed.id));
     await click(idOf(await cmd('中止')), '13');
     const post = await cmd('開催 1/1 15:00');
     const deadline = Date.parse('2027-01-01T06:00:00Z');
@@ -203,6 +210,137 @@ async function scheduledTest() {
     for (const post of announcements().slice(5)) assert.match(post.embeds[0].toJSON().author.name, /賞金配布なし/);
     assert.throws(() => requestTestDraw(directory, channel.id, testPost.id));
     console.log('lottery schedule passed: JST cutoff, restart, one-shot, shortage, test signal and odds');
+}
+
+async function repairTest() {
+    const tick = () => lottery.runDue({ channels: { fetch: async () => channel } });
+    const post = await cmd('開催 1/3 17:30');
+    await click(idOf(post), post.id, '44', false);
+    const original = read();
+    const preview = await cmd('ダミー');
+    assert.equal(preview.flags, discord.MessageFlags.SuppressNotifications);
+    assert.equal(preview.embeds.length, 5);
+    const sample = JSON.stringify(preview.embeds);
+    assert.equal((sample.match(/ダミー\d\d/g) || []).length, 20);
+    assert.equal(new Set(sample.match(/\d{4} 番/g)).size, 20);
+    assert.ok(!sample.includes('<@'));
+    assert.deepEqual(read(), original);
+    const edit = channel.messages.edit, write = fs.writeFileSync, log = console.error;
+    const simulated = [];
+    console.error = (...args) => simulated.push(args);
+    try {
+        const priorEdits = calls.filter(c => c.edit).length;
+        fs.writeFileSync = () => { throw Object.assign(new Error(), {code:'ENOSPC'}); };
+        await cmd('予約 1/3 18:00');
+        fs.writeFileSync = write;
+        assert.deepEqual(read(), original);
+        assert.equal(calls.filter(c => c.edit).length, priorEdits);
+
+        channel.messages.edit = async () => { throw Object.assign(new Error(), {code: 10008}); };
+        await cmd('復旧');
+        const fixed = read();
+        assert.notEqual(fixed.id, post.id);
+        assert.deepEqual(fixed.tickets, original.tickets);
+        assert.equal(fixed.deadline, original.deadline);
+        assert.match((await click('lottery:join', post.id, '52')).content, /最新/);
+        assert.match((await click('lottery:join', fixed.id, '44')).content, /参加済み/);
+
+        channel.messages.edit = async () => { throw Object.assign(new Error(), {code: 500}); };
+        assert.match((await cmd('予約 1/3 18:00')).content, /保存済み/);
+        assert.equal(read().deadline, Date.parse('2027-01-03T09:00:00Z'));
+        assert.equal(read().panelPending, true);
+        channel.messages.edit = edit;
+        boot();
+        await tick();
+        assert.ok(!read().panelPending);
+        assert.match(calls.at(-1).embeds[0].toJSON().description, /18:00/);
+        assert.deepEqual(read().tickets, original.tickets);
+    } finally {
+        channel.messages.edit = edit;
+        fs.writeFileSync = write;
+        console.error = log;
+    }
+    assert.equal(simulated.length, 2);
+    clock = read().deadline;
+    await tick();
+    assert.equal(read().state, 'done');
+    assert.deepEqual(read().awards.map(a => a.count), [1]);
+    console.log('lottery recovery passed: isolated preview, deleted message, stale button, disk failure and retry');
+}
+
+async function sizeTest() {
+    const tick = () => lottery.runDue({ channels: { fetch: async () => channel } });
+    for (let n = 1; n <= 20; n++) {
+        const post = await cmd(n === 1 ? 'テスト' : '開催');
+        for (let user = 1; user <= n; user++) await click(idOf(post), post.id, String(user), false);
+        if (n === 1) {
+            requestTestDraw(directory, channel.id, post.id);
+            await tick();
+        } else if (n === 6) {
+            await cmd('予約 1/3 18:01');
+            clock += 60000;
+            await tick();
+        } else {
+            await click(idOf(await cmd('抽選')), '123');
+        }
+        const event = read();
+        assert.equal(event.state, 'done');
+        const expected = [1,2,3,4,10].flatMap((k, i) => Array(k).fill(i + 1)).slice(0,n);
+        assert.deepEqual(event.awards.flatMap(p => p.winners.map(() => parseInt(p.name))), expected);
+        assert.equal(new Set(event.awards.flatMap(p => p.winners.map(([id]) => id))).size, n);
+        for (const p of event.awards) {
+            for (const [user, ticket] of p.winners) {
+                const result = await click('lottery:status', event.id, user, false);
+                assert.equal(result.flags, discord.MessageFlags.Ephemeral);
+                assert.equal(ticket, event.tickets[user]);
+                assert.ok(result.content.includes(p.name + '　' + p.gift));
+                assert.equal(result.content.includes('テスト・賞金なし'), n === 1);
+            }
+        }
+        assert.match((await click('lottery:status', event.id, '500', false)).content, /参加していません/);
+    }
+    console.log('all 1-20 entry counts passed: top-down allocation, unique winners, private results');
+}
+async function deliveryTest() {
+    const post = await cmd('開催');
+    const tick = () => lottery.runDue({ channels: { fetch: async () => channel } });
+    const originalEdit = channel.messages.edit, send = channel.send, log = console.error;
+    const delivered = [], simulated = [];
+    try {
+        console.error = (...args) => simulated.push(args);
+        channel.messages.edit = async () => { throw Object.assign(new Error(), {code: 500}); };
+        for (let i = 1; i <= 20; i++) await click(idOf(post), post.id, String(i), false);
+        assert.equal(read().panelPending, true);
+        assert.match((await click(idOf(post), post.id, '21')).content, /受付は終了/);
+        channel.messages.edit = originalEdit;
+        boot();
+        await tick();
+        assert.equal(read().panelPending, undefined);
+        assert.match(calls.at(-1).embeds[0].toJSON().title, /満員/);
+        channel.guildId = '1000';
+        channel.client = { user: { id: 'bot' } };
+        channel.messages.fetch = async () => delivered;
+        channel.send = async data => {
+            delivered.push({author: channel.client.user, embeds: data.embeds.map(e => e.toJSON())});
+            if (delivered.length === 1) throw new Error('reply lost after successful send');
+            return send(data);
+        };
+        await click(idOf(await cmd('抽選')), '123');
+        assert.equal(read().pendingPost, true);
+        const winners = read().awards;
+        boot();
+        await click(idOf(await cmd('抽選')), '124');
+        assert.deepEqual(read().awards, winners);
+        assert.equal(read().state, 'done');
+        assert.equal(delivered.length, 5);
+        assert.equal(new Set(delivered.map(m => m.embeds[0].title)).size, 5);
+        assert.equal(simulated.length, 2);
+    } finally {
+        channel.send = send;
+        channel.messages.edit = originalEdit;
+        console.error = log;
+    }
+    console.log('delivery passed: full panel retry, lost response and no duplicate announcement');
 }
 test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     const file = path.join(directory, '1001.json');

@@ -11,7 +11,7 @@ function requestTestDraw(directory, channelId, messageId) {
         throw new Error('No open test in this channel.');
     }
     const players = Object.keys(event.tickets).length;
-    const required = event.awards.reduce((sum, p) => sum + p.count, 0);
+    const required = 1;
     const status = { channelId, messageId: event.id, players, required };
     if (messageId === undefined) return status;
     if (event.id !== messageId || players < required) throw new Error('Message changed or insufficient participants.');

@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 const discord = require('discord.js');
 const { createLottery } = require('../team-lottery');
+const { requestTestDraw } = require('./request-test-draw');
 const root = path.join(__dirname, '..');
 const req = require('node:module').createRequire(path.join(root, 'index.js'));
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'shin-lottery-'));
@@ -23,14 +24,18 @@ const channel = {
 const perms = admin => ({ has: flag => admin && flag === discord.PermissionFlagsBits.ManageGuild });
 const read = () => JSON.parse(fs.readFileSync(path.join(directory, '1001.json'), 'utf8'));
 const idOf = (post, button = 0) => post.components[0].toJSON().components[button].custom_id;
-let client;
+let client, lottery;
+let clock = Date.parse('2026-12-31T16:00:00Z'); // Jan 1, 01:00 JST
 function boot() {
     class FakeClient extends EventEmitter { constructor() { super(); client = this; } async login() {} }
     vm.runInNewContext(fs.readFileSync(path.join(root, 'index.js'), 'utf8'), {
         require(name) {
             if (name === 'dotenv') return { config() {} };
             if (name === 'discord.js') return { ...discord, Client: FakeClient };
-            if (name === './team-lottery') return { createLottery: () => createLottery({ directory, pause: async () => {} }) };
+            if (name === './team-lottery') return { createLottery: () => {
+                lottery = createLottery({ directory, pause: async () => {}, now: () => clock });
+                return lottery;
+            } };
             return req(name);
         },
         __dirname: root, process: { env: {} }, console, Buffer, URL,
@@ -61,7 +66,7 @@ async function test() {
     assert.match((await cmd('開催\n２等｜1｜重複')).content, /追加の賞/);
     const first = await cmd('開催\n4等｜２｜花束');
     assert.equal(read().awards.length, 4);
-    assert.match((await cmd('抽選')).content, /あと10名/);
+    assert.match((await cmd('抽選')).content, /あと8名/);
     const cancel = idOf(await cmd('中止'));
     await click(cancel, '2');
     assert.equal(read().state, 'cancelled');
@@ -69,9 +74,9 @@ async function test() {
     assert.deepEqual(read().awards, [
         { name: '1等', count: 1, gift: '100万G' },
         { name: '2等', count: 2, gift: '50万G' },
-        { name: '3等', count: 5, gift: '10万G' }
+        { name: '3等', count: 3, gift: '10万G' }
     ]);
-    assert.match(post.embeds[0].toJSON().fields[0].name, /計8名/);
+    assert.match(post.embeds[0].toJSON().fields[0].name, /計6名/);
     assert.match((await cmd('開催')).content, /開催中/);
     await click(idOf(first), first.id, '123');
     assert.deepEqual(read().tickets, {});
@@ -80,14 +85,15 @@ async function test() {
     const ticket = await click(join, post.id, '1', false);
     assert.equal(ticket.flags, discord.MessageFlags.Ephemeral);
     assert.match(ticket.content, /\d{4} 番/);
-    assert.match((await cmd('抽選')).content, /あと7名/);
+    assert.match((await cmd('抽選')).content, /あと5名/);
     boot();
     assert.equal((await click(join, post.id, '1', false)).content, ticket.content);
-    for (let n = 2; n <= 7; n++) await click(join, post.id, String(n), false);
+    for (let n = 2; n <= 5; n++) await click(join, post.id, String(n), false);
     assert.match((await cmd('抽選')).content, /あと1名/);
-    await click(join, post.id, '8', false);
+    assert.match((await click(join, post.id, '6', false)).content, /100%/);
     assert.match(idOf(await cmd('抽選')), /^lottery:draw:/);
-    for (let n = 9; n <= 100; n++) await click(join, post.id, String(n), false);
+    for (let n = 7; n <= 100; n++) await click(join, post.id, String(n), false);
+    assert.match((await click(idOf(post, 1), post.id)).content, /6%.*\n1等 1% ／ 2等 2% ／ 3等 3%/);
     assert.equal(new Set(Object.values(read().tickets)).size, 100);
     const draw = idOf(await cmd('抽選'));
     await click(draw, '3', '98');
@@ -108,9 +114,9 @@ async function test() {
     assert.equal(errors.length, 1);
     assert.equal(saved.posted, 1);
     assert.equal(saved.state, 'drawing');
-    assert.deepEqual(saved.awards.map(p => p.winners.length), [1, 2, 5]);
+    assert.deepEqual(saved.awards.map(p => p.winners.length), [1, 2, 3]);
     const winners = saved.awards.flatMap(p => p.winners);
-    assert.equal(new Set(winners.map(w => w[0])).size, 8);
+    assert.equal(new Set(winners.map(w => w[0])).size, 6);
     for (const [user, n] of winners) assert.equal(saved.tickets[user], n);
     boot();
     await click(idOf(await cmd('抽選')), '4');
@@ -122,7 +128,65 @@ async function test() {
     assert.equal(calls.at(-1).embeds[0].toJSON().fields.length, 3);
     assert.match((await click(join, post.id, '500')).content, /締め切り/);
     assert.match((await cmd('抽選')).content, /受付中の回がありません/);
+    await scheduledTest();
     console.log('team lottery passed: fake Shin routing, permissions, 100 tickets, first prize, cancellation, stale buttons, restart, post recovery and order');
+}
+async function scheduledTest() {
+    const gateway = { channels: { fetch: async id => { assert.equal(id, channel.id); return channel; } } };
+    const tick = () => lottery.runDue(gateway);
+    const announcements = () => calls.filter(c => c.nonce);
+    calls.length = 0;
+    assert.match((await cmd('開催 2/30 15:00')).content, /存在しない/);
+    assert.match((await cmd('開催 1/1 00:30')).content, /未来/);
+    assert.match((await cmd('開催 25:00')).content, /存在しない/);
+    const early = await cmd('開催 01:01');
+    assert.match(early.embeds[0].toJSON().description, /2027\/01\/01 01:01/);
+    clock += 60000;
+    await tick();
+    assert.equal(read().state, 'open');
+    assert.equal(read().deadline, null);
+    assert.match(calls.at(-1).content, /あと6名/);
+    for (let n = 1; n <= 6; n++) await click(idOf(early), early.id, String(n), false);
+    const stale = idOf(await cmd('抽選'));
+    await cmd('予約 ２０２７／１／１ １５：００');
+    await click(stale, '12');
+    assert.equal(read().state, 'open');
+    assert.match((await cmd('抽選')).content, /自動発表/);
+    assert.throws(() => requestTestDraw(directory, channel.id, early.id));
+    await click(idOf(await cmd('中止')), '13');
+    const post = await cmd('開催 1/1 15:00');
+    const deadline = Date.parse('2027-01-01T06:00:00Z');
+    assert.equal(read().deadline, deadline);
+    for (let n = 1; n <= 30; n++) await click(idOf(post), post.id, String(n), false);
+    assert.match((await click(idOf(post, 1), post.id)).content, /20%.*\n1等 3.33% ／ 2等 6.67% ／ 3等 10%/);
+    clock = deadline - 1;
+    await tick();
+    assert.equal(announcements().length, 0);
+    boot();
+    clock = deadline;
+    assert.match((await click(idOf(post), post.id, '500')).content, /締め切り/);
+    await Promise.all([tick(), tick()]);
+    assert.equal(read().state, 'done');
+    boot();
+    await tick();
+    assert.equal(announcements().length, 3);
+    const testPost = await cmd('テスト');
+    assert.match(testPost.embeds[0].toJSON().title, /テスト/);
+    assert.throws(() => requestTestDraw(directory, channel.id, testPost.id));
+    for (let n = 1; n <= 6; n++) await click(idOf(testPost), testPost.id, String(n), false);
+    assert.match((await cmd('予約 1/2 15:00')).content, /本番のみ/);
+    assert.match((await cmd('抽選')).content, /合図/);
+    clock += 86400000;
+    assert.equal(requestTestDraw(directory, channel.id).players, 6);
+    assert.throws(() => requestTestDraw(directory, channel.id, post.id));
+    await tick();
+    assert.equal(announcements().length, 3);
+    requestTestDraw(directory, channel.id, testPost.id);
+    await tick();
+    assert.equal(announcements().length, 6);
+    for (const post of announcements().slice(3)) assert.match(post.embeds[0].toJSON().author.name, /賞金配布なし/);
+    assert.throws(() => requestTestDraw(directory, channel.id, testPost.id));
+    console.log('lottery schedule passed: JST cutoff, restart, one-shot, shortage, test signal and odds');
 }
 test().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
     const file = path.join(directory, '1001.json');

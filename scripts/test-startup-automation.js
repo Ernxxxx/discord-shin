@@ -15,6 +15,6 @@ for (const deferred of [false, true]) {
     vm.runInContext('loadReminders=()=>{};loadOfficialFeedState=()=>{};loadTeamEventState=()=>{};pollOfficialFeeds=()=>record("feed");maybePostTeamEventProposal=()=>record("proposal");runTeamEventMaintenance=()=>record("maintenance");', context);
     client.emit(discord.Events.ClientReady, client);
     assert.deepEqual(calls, deferred ? [] : ['feed', 'proposal', 'maintenance']);
-    assert.deepEqual(intervals, [60000, 300000, 600000]);
+    assert.deepEqual(intervals, [2000, 60000, 300000, 600000]);
 }
 console.log('startup automation tests passed: optional deferral makes no startup posts and retains normal polling timers');

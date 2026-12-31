@@ -2468,6 +2468,9 @@ client.once(Events.ClientReady, readyClient => {
     loadReminders();
     loadOfficialFeedState();
     loadTeamEventState();
+    setInterval(() => {
+        lottery.runDue(readyClient).catch(error => console.error('Lottery timer failed:', error.code || error.name));
+    }, 2000);
 
     // リマインダーチェック（1分ごと）
     setInterval(() => {

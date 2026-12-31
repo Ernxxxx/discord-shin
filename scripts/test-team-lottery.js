@@ -58,14 +58,20 @@ async function test() {
     boot();
     assert.match((await cmd('開催', false)).content, /サーバー管理/);
     assert.match((await cmd('開催\n１等｜1｜重複')).content, /追加の賞/);
-    const first = await cmd('開催');
-    assert.equal(read().awards.length, 1);
-    assert.match(JSON.stringify(first.embeds[0].toJSON()), /1等.*100万G/);
-    assert.match((await cmd('抽選')).content, /あと1名/);
+    assert.match((await cmd('開催\n２等｜1｜重複')).content, /追加の賞/);
+    const first = await cmd('開催\n4等｜２｜花束');
+    assert.equal(read().awards.length, 4);
+    assert.match((await cmd('抽選')).content, /あと10名/);
     const cancel = idOf(await cmd('中止'));
     await click(cancel, '2');
     assert.equal(read().state, 'cancelled');
-    const post = await cmd('開催\n2等｜２｜花束\n3等|3|料理');
+    const post = await cmd('開催');
+    assert.deepEqual(read().awards, [
+        { name: '1等', count: 1, gift: '100万G' },
+        { name: '2等', count: 2, gift: '50万G' },
+        { name: '3等', count: 5, gift: '10万G' }
+    ]);
+    assert.match(post.embeds[0].toJSON().fields[0].name, /計8名/);
     assert.match((await cmd('開催')).content, /開催中/);
     await click(idOf(first), first.id, '123');
     assert.deepEqual(read().tickets, {});
@@ -74,10 +80,14 @@ async function test() {
     const ticket = await click(join, post.id, '1', false);
     assert.equal(ticket.flags, discord.MessageFlags.Ephemeral);
     assert.match(ticket.content, /\d{4} 番/);
-    assert.match((await cmd('抽選')).content, /あと5名/);
+    assert.match((await cmd('抽選')).content, /あと7名/);
     boot();
     assert.equal((await click(join, post.id, '1', false)).content, ticket.content);
-    for (let n = 2; n <= 100; n++) await click(join, post.id, String(n), false);
+    for (let n = 2; n <= 7; n++) await click(join, post.id, String(n), false);
+    assert.match((await cmd('抽選')).content, /あと1名/);
+    await click(join, post.id, '8', false);
+    assert.match(idOf(await cmd('抽選')), /^lottery:draw:/);
+    for (let n = 9; n <= 100; n++) await click(join, post.id, String(n), false);
     assert.equal(new Set(Object.values(read().tickets)).size, 100);
     const draw = idOf(await cmd('抽選'));
     await click(draw, '3', '98');
@@ -98,9 +108,9 @@ async function test() {
     assert.equal(errors.length, 1);
     assert.equal(saved.posted, 1);
     assert.equal(saved.state, 'drawing');
-    assert.deepEqual(saved.awards.map(p => p.winners.length), [1, 2, 3]);
+    assert.deepEqual(saved.awards.map(p => p.winners.length), [1, 2, 5]);
     const winners = saved.awards.flatMap(p => p.winners);
-    assert.equal(new Set(winners.map(w => w[0])).size, 6);
+    assert.equal(new Set(winners.map(w => w[0])).size, 8);
     for (const [user, n] of winners) assert.equal(saved.tickets[user], n);
     boot();
     await click(idOf(await cmd('抽選')), '4');
@@ -108,7 +118,7 @@ async function test() {
     assert.deepEqual(read().awards, saved.awards);
     const results = calls.filter(c => c.nonce).map(c => c.embeds[0].toJSON());
     assert.deepEqual(results.map(e => e.title.split(' ')[1].slice(0, 2)), ['3等', '2等', '1等']);
-    assert.equal(results[2].fields[0].value, '100万G');
+    assert.deepEqual(results.map(e => e.fields[0].value), ['10万G', '50万G', '100万G']);
     assert.equal(calls.at(-1).embeds[0].toJSON().fields.length, 3);
     assert.match((await click(join, post.id, '500')).content, /締め切り/);
     assert.match((await cmd('抽選')).content, /受付中の回がありません/);

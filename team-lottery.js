@@ -12,8 +12,8 @@ const noMentions = { parse: [], repliedUser: false };
 const help = [
     '🎟️ **チーム宝くじ**　無料・1人1枚。参加は募集のボタンから！',
     '主催者（サーバー管理権限あり）は同じチャンネルで操作してください。',
-    '`!宝くじ 開催`　1等 100万G（1名）で募集開始',
-    '追加の賞は同じメッセージの次の行から、上位順に「2等｜人数｜景品」で1行ずつ。',
+    '`!宝くじ 開催`　1等 100万G（1名）・2等 50万G（2名）・3等 10万G（5名）で募集開始',
+    '追加の賞は同じメッセージの次の行から、上位順に「4等｜人数｜景品」で1行ずつ。',
     '`!宝くじ 状況`　参加人数と募集へのリンク',
     '`!宝くじ 抽選`　確認後、下位賞から順番に発表',
     '`!宝くじ 中止`　確認後、受付中の回を中止'
@@ -22,14 +22,18 @@ const help = [
 class Rule extends Error {}
 
 function prizes(lines) {
-    const list = [{ name: '1等', count: 1, gift: '100万G' }];
+    const list = [
+        { name: '1等', count: 1, gift: '100万G' },
+        { name: '2等', count: 2, gift: '50万G' },
+        { name: '3等', count: 5, gift: '10万G' }
+    ];
     for (const line of lines.filter(s => s.trim())) {
         const parts = line.split(/[|｜]/).map(s => s.trim());
         const [name, count, gift] = parts;
         if (parts.length !== 3 || !name || name.length > 12 || !gift || gift.length > 50 ||
             !/^(?:[1-9]|1\d|20)$/.test(count.normalize('NFKC')) ||
             /[<>@]/.test(name + gift) || list.some(p => p.name.normalize('NFKC') === name.normalize('NFKC'))) {
-            throw new Rule('追加の賞は「2等｜2｜景品名」の形式です。賞名は重複なしで12文字以内、人数は1〜20、景品は50文字以内。メンションは使えません。');
+            throw new Rule('追加の賞は「4等｜2｜景品名」の形式です。賞名は重複なしで12文字以内、人数は1〜20、景品は50文字以内。メンションは使えません。');
         }
         list.push({ name, count: Number(count.normalize('NFKC')), gift });
     }

@@ -209,7 +209,8 @@ async function scheduledTest() {
     requestTestDraw(directory, channel.id, testPost.id);
     await tick();
     assert.equal(announcements().length, 10);
-    for (const post of announcements().slice(5)) assert.equal(post.embeds[0].toJSON().author.name, '【テスト】チーム宝くじ（賞金なし）');
+    for (const post of announcements().slice(5)) assert.equal(post.embeds[0].toJSON().author.name, '【テスト】きのこ年始ジャンボ宝くじ（賞金なし）');
+    assert.match(testPost.embeds[0].toJSON().title, /^【テスト】🎟️ きのこ年始ジャンボ宝くじ｜受付中$/);
     assert.throws(() => requestTestDraw(directory, channel.id, testPost.id));
     console.log('lottery schedule passed: JST cutoff, restart, one-shot, shortage, test signal and odds');
 }

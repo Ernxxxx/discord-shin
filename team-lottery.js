@@ -9,8 +9,9 @@ const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, MessageFlags
 
 const prefix = /^[!！]宝くじ(?:\s+|$)/u;
 const noMentions = { parse: [], repliedUser: false };
+const NAME = 'きのこ年始ジャンボ宝くじ';
 const help = [
-    '🎟️ **チーム宝くじ**　先着20名・無料・1人1枚（全員当選！）',
+    `🎟️ **${NAME}**　` + '先着20名・無料・1人1枚（全員当選！）',
     '1等 100万G×1 ／ 2等 50万G×2 ／ 3等 10万G×3 ／ 4等 5万G×4 ／ 5等 1万G×10',
     '**主催者用**（サーバー管理権限・同じチャンネルで操作）',
     '`!宝くじ 開催 1/1 15:00`　募集開始・指定日時に自動発表（日本時間）',
@@ -97,7 +98,7 @@ function button(id, text, style = ButtonStyle.Secondary) {
 
 function panel(event) {
     const { state, awards } = event;
-    const embed = new EmbedBuilder().setTitle(`${event.test ? '【テスト】' : ''}🎟️ チーム宝くじ｜${stateLabel(event)}`)
+    const embed = new EmbedBuilder().setTitle(`${event.test ? '【テスト】' : ''}🎟️ ${NAME}｜${stateLabel(event)}`)
         .setColor(state === 'done' ? 0xffb632 : 0x5865f2);
     const buttons = [];
     if (state === 'open') {
@@ -144,7 +145,7 @@ function draw(event) {
 
 function announcement(event, index, demo = false) {
     const p = event.awards[index];
-    const title = demo ? '【ダミー】チーム宝くじ（賞金なし）' : event.test ? '【テスト】チーム宝くじ（賞金なし）' : '🎟️ チーム宝くじ';
+    const title = demo ? `【ダミー】${NAME}（賞金なし）` : event.test ? `【テスト】${NAME}（賞金なし）` : `🎟️ ${NAME}`;
     const progress = `${event.awards.length - index} / ${event.awards.length}`;
     return new EmbedBuilder().setAuthor({ name: title })
         .setTitle(`${index === 0 ? '👑' : '🎉'} ${escapeMarkdown(p.name)} 当選発表`)
@@ -302,7 +303,7 @@ function createLottery({ directory = path.join(__dirname, 'lottery-data'), pause
                 if (event.test) fs.unlinkSync(signal(event));
             }
             if (event.emptyNotice) {
-                await channel.send({ content: '🎟️ チーム宝くじは参加者がいなかったため終了しました。',
+                await channel.send({ content: `🎟️ ${NAME}は参加者がいなかったため終了しました。`,
                     allowedMentions: noMentions, nonce: `none-${event.id}`, enforceNonce: true });
                 delete event.emptyNotice;
                 save(id, event);

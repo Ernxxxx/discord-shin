@@ -431,6 +431,21 @@ async function organizerTest() {
         assert.match(replies.at(-1).content, /主催者のみ/);
         await press('557', { roles: ['888'] });
         assert.equal(JSON.parse(fs.readFileSync(path.join(dir, '2002.json'), 'utf8')).state, 'cancelled');
+        // Named (non-Discord) entry renders as plain name without <@...> mention.
+        await say('777', plain([]), '開催');
+        const saved = JSON.parse(fs.readFileSync(path.join(dir, '2002.json'), 'utf8'));
+        saved.tickets['ゆうさん'] = 1234;
+        saved.tickets['555'] = 5678;
+        fs.writeFileSync(path.join(dir, '2002.json'), JSON.stringify(saved));
+        await say('777', plain([]), '抽選');
+        const drawId = out.at(-1).components[0].toJSON().components[0].custom_id;
+        await own.onButton({ customId: drawId, guildId: '1000', user: { id: '777' }, channel: room,
+            member: plain([]), memberPermissions: perms(false), message: { id: '20022', createdTimestamp: Date.now() },
+            async update() { this.replied = true; }, async reply() {}, async followUp() {} });
+        const announced = out.filter(m => m.nonce).map(m => m.embeds[0].toJSON().description).join('\n');
+        assert.match(announced, /🎟️ \*\*1234番\*\*　ゆうさん/);
+        assert.doesNotMatch(announced, /<@ゆうさん>/);
+        assert.match(announced, /🎟️ \*\*5678番\*\*　<@555>/);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
     console.log('organizer passed: listed user and role IDs can operate, others cannot');
 }

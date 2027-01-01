@@ -64,7 +64,7 @@ const stateLabel = event => event.state === 'open' && full(event) ? '満員・�
 const number = n => String(n).padStart(4, '0');
 const label = p => `${escapeMarkdown(p.name)}　${escapeMarkdown(p.gift)} ×${p.count}名`;
 const winners = (p, demo = false) => p.winners.map(([user, n]) =>
-    `🎟️ **${number(n)}番**　${demo ? user : `<@${user}>`}`).join('\n');
+    `🎟️ **${number(n)}番**　${demo || !/^\d+$/.test(user) ? escapeMarkdown(user) : `<@${user}>`}`).join('\n');
 const states = { open: '受付中', drawing: '発表中', done: '当選結果', cancelled: '中止', empty: '参加者なし・終了' };
 
 function allocation(awards, size) {
